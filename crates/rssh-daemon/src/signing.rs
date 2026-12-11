@@ -97,9 +97,56 @@ pub fn sign_data(key_data: &[u8], data_to_sign: &[u8], flags: u32) -> Result<Vec
 
             Ok(sig_blob)
         }
+        "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521"
+        | "ssh-mldsa44-ed25519" => {
+            // ECDSA picks its hash from the curve and ML-DSA has a single signature
+            // algorithm, so the RSA hash flags do not apply.
+            let key = rssh_core::openssh::SshPrivateKey::from_wire_format(key_data)
+                .map_err(|e| format!("Invalid {} key: {}", key_type_str, e))?;
+            key.sign(data_to_sign)
+                .map_err(|e| format!("Failed to sign with {} key: {}", key_type_str, e))
+        }
         _ => Err(format!(
             "Unsupported key type for signing: {}",
             key_type_str
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rssh_core::openssh::SshPrivateKey;
+    use rssh_types::KeyType;
+
+    #[test]
+    fn signs_with_new_key_types() {
+        for key_type in [
+            KeyType::EcdsaP256,
+            KeyType::EcdsaP384,
+            KeyType::EcdsaP521,
+            KeyType::MlDsa44Ed25519,
+        ] {
+            let key = SshPrivateKey::generate(key_type, None).unwrap();
+            let wire = key.to_wire_format().unwrap();
+            let sig = sign_data(&wire, b"challenge", 0).unwrap();
+            let mut off = 0;
+            let alg = wire::read_string(&sig, &mut off).unwrap();
+            assert_eq!(alg, key_type.signature_algorithm().as_bytes());
+            assert!(wire::read_string(&sig, &mut off).is_some());
+            assert_eq!(off, sig.len());
+        }
+    }
+
+    #[test]
+    fn mldsa_agent_signature_verifies() {
+        let key = SshPrivateKey::generate(KeyType::MlDsa44Ed25519, None).unwrap();
+        let wire_key = key.to_wire_format().unwrap();
+        let sig = sign_data(&wire_key, b"challenge", 0).unwrap();
+        let blob = key.public_key_bytes();
+        let mut off = 0;
+        wire::read_string(&blob, &mut off).unwrap();
+        let raw_public = wire::read_string(&blob, &mut off).unwrap();
+        assert!(rssh_core::mldsa::verify(&raw_public, b"challenge", &sig));
     }
 }

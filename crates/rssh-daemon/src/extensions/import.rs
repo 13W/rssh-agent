@@ -37,11 +37,7 @@ pub async fn handle_manage_import(
     let key_comment_description = if request.description.is_none() {
         match KeyFile::ssh_key_from_wire_format(
             &key_data,
-            &match key_info.key_type.as_str() {
-                "ed25519" => KeyType::Ed25519,
-                "rsa" => KeyType::Rsa,
-                _ => KeyType::Ed25519,
-            },
+            &KeyType::from_short_name(&key_info.key_type).unwrap_or(KeyType::Ed25519),
         ) {
             Ok(internal_ssh_key) => match internal_ssh_key.to_openssh(None, None) {
                 Ok(openssh_data) => match std::str::from_utf8(&openssh_data) {
@@ -89,10 +85,9 @@ pub async fn handle_manage_import(
         .or(key_comment_description)
         .unwrap_or_else(|| key_info.description.clone());
 
-    let key_type = match key_info.key_type.as_str() {
-        "ed25519" => KeyType::Ed25519,
-        "rsa" => KeyType::Rsa,
-        _ => {
+    let key_type = match KeyType::from_short_name(&key_info.key_type) {
+        Some(key_type) => key_type,
+        None => {
             return Err(Error::Internal(format!(
                 "Unknown key type: {}",
                 key_info.key_type
@@ -241,6 +236,11 @@ pub async fn handle_manage_import_direct(
     let key_type = match ssh_key.algorithm() {
         ssh_key::Algorithm::Ed25519 => KeyType::Ed25519,
         ssh_key::Algorithm::Rsa { .. } => KeyType::Rsa,
+        ssh_key::Algorithm::Ecdsa { curve } => match curve {
+            ssh_key::EcdsaCurve::NistP256 => KeyType::EcdsaP256,
+            ssh_key::EcdsaCurve::NistP384 => KeyType::EcdsaP384,
+            ssh_key::EcdsaCurve::NistP521 => KeyType::EcdsaP521,
+        },
         _ => {
             return Err(Error::Internal(format!(
                 "Unsupported key algorithm: {:?}",
@@ -528,8 +528,8 @@ pub async fn handle_manage_set_password(
     };
 
     tracing::debug!(
-        "Successfully parsed SSH key, algorithm: {:?}",
-        ssh_key.algorithm()
+        "Successfully parsed SSH key, type: {:?}",
+        ssh_key.key_type()
     );
 
     let new_key_bytes = if request.set_password_protection {

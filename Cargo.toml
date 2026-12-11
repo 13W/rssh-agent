@@ -40,7 +40,7 @@ rand = "0.9"
 rand_chacha = "0.9"
 rand_core = "0.9.3"
 zeroize = { version = "1.8", features = ["derive"] }
-ssh-key = { version = "0.6", features = ["encryption", "ed25519", "rsa"] }
+ssh-key = { version = "0.6", features = ["encryption", "ed25519", "rsa", "p256", "p384", "p521"] }
 ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
 rpassword = "7.4"

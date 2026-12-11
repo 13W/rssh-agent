@@ -10,10 +10,19 @@ use ratatui::{
 use super::ModalEvent;
 use crate::tui::widgets::{ModalFrame, Selector, TextInput};
 
-#[derive(Clone, PartialEq, Debug)]
-pub enum KeyTypeOption {
-    Ed25519,
-    Rsa,
+/// Key type offered in the create dialog.
+pub type KeyTypeOption = rssh_types::KeyType;
+
+/// Label shown for each key type in the selector.
+fn option_label(key_type: KeyTypeOption) -> String {
+    match key_type {
+        KeyTypeOption::Ed25519 => "Ed25519 (recommended)".to_string(),
+        KeyTypeOption::MlDsa44Ed25519 => {
+            "ML-DSA-44 + Ed25519 (post-quantum, OpenSSH 10.6+)".to_string()
+        }
+        KeyTypeOption::Rsa => "RSA (legacy compatibility)".to_string(),
+        other => other.display_name().to_string(),
+    }
 }
 
 pub struct CreateKeyState {
@@ -27,10 +36,12 @@ pub struct CreateKeyState {
 
 impl CreateKeyState {
     pub fn new() -> Self {
-        let mut key_type_selector = Selector::new(vec![
-            ("Ed25519 (recommended)".to_string(), KeyTypeOption::Ed25519),
-            ("RSA (legacy compatibility)".to_string(), KeyTypeOption::Rsa),
-        ]);
+        let mut key_type_selector = Selector::new(
+            KeyTypeOption::ALL
+                .into_iter()
+                .map(|t| (option_label(t), t))
+                .collect(),
+        );
         key_type_selector.focused = true;
         let mut bit_length = TextInput::new("Bit Length");
         bit_length.value = "2048".to_string();
@@ -140,6 +151,12 @@ pub fn handle(state: &mut CreateKeyState, key: KeyCode) -> ModalEvent {
             state.error = None;
             ModalEvent::None
         }
+        KeyCode::Char('m') | KeyCode::Char('M') if state.selected_field == 0 => {
+            state.key_type_selector.set_value(&KeyTypeOption::MlDsa44Ed25519);
+            state.update_focus();
+            state.error = None;
+            ModalEvent::None
+        }
         KeyCode::Char(c) => {
             let is_rsa = state.is_rsa();
             if is_rsa && state.selected_field == 1 {
@@ -178,7 +195,7 @@ pub fn render(state: &CreateKeyState, f: &mut Frame, screen: Rect) {
             let is_rsa = state.is_rsa();
             let mut constraints = vec![
                 Constraint::Length(2), // title
-                Constraint::Length(3), // type selector (label + 2 options)
+                Constraint::Length(1 + KeyTypeOption::ALL.len() as u16), // type selector (label + options)
             ];
             if is_rsa {
                 constraints.push(Constraint::Length(2)); // bit length
@@ -211,7 +228,7 @@ pub fn render(state: &CreateKeyState, f: &mut Frame, screen: Rect) {
             // Key type selection
             let type_chunks = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)])
+                .constraints(vec![Constraint::Length(1); 1 + KeyTypeOption::ALL.len()])
                 .split(chunks[idx]);
 
             let type_focused = state.selected_field == 0;

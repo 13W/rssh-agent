@@ -48,12 +48,9 @@ pub fn handle_manage_list(
             // If key exists on disk, it's internal regardless of how it was loaded
             let is_internal = key_on_disk || !key.is_external;
 
-            let format = match key.key_type.as_str() {
-                "ed25519" => "ssh-ed25519",
-                "rsa" => "rsa-sha2-512",
-                _ => &key.key_type,
-            }
-            .to_string();
+            let format = rssh_types::KeyType::from_short_name(&key.key_type)
+                .map(|t| t.signature_algorithm().to_string())
+                .unwrap_or_else(|| key.key_type.clone());
 
             let constraints = serde_json::json!({
                 "confirm": key.confirm,
@@ -117,17 +114,8 @@ pub fn handle_manage_list(
         if let (Some(dir), Some(master_pwd)) = (storage_dir, master_password) {
             match KeyFile::read_metadata(dir, &fingerprint, master_pwd) {
                 Ok(metadata) => {
-                    let key_type_str = match metadata.key_type {
-                        rssh_core::keyfile::KeyType::Ed25519 => "ed25519",
-                        rssh_core::keyfile::KeyType::Rsa => "rsa",
-                    }
-                    .to_string();
-
-                    let format = match metadata.key_type {
-                        rssh_core::keyfile::KeyType::Ed25519 => "ssh-ed25519",
-                        rssh_core::keyfile::KeyType::Rsa => "rsa-sha2-512",
-                    }
-                    .to_string();
+                    let key_type_str = metadata.key_type.as_str().to_string();
+                    let format = metadata.key_type.signature_algorithm().to_string();
 
                     managed_keys.push(ManagedKey {
                         fp_sha256_hex: fingerprint,
@@ -278,10 +266,7 @@ pub async fn handle_manage_load(
             .map_err(|e| Error::Internal(format!("Failed to decode key data: {}", e)))?
     };
 
-    let key_type_str = match metadata.key_type {
-        rssh_core::keyfile::KeyType::Ed25519 => "ed25519".to_string(),
-        rssh_core::keyfile::KeyType::Rsa => "rsa".to_string(),
-    };
+    let key_type_str = metadata.key_type.as_str().to_string();
 
     // Determine final constraints using precedence:
     // 1. Explicit request parameters (highest priority)
@@ -474,31 +459,28 @@ pub async fn handle_manage_create(
         }
     };
 
-    let (private_key, key_type) = match request.key_type.as_str() {
-        "ed25519" => {
-            let key = SshPrivateKey::generate_ed25519()
-                .map_err(|e| Error::Internal(format!("Failed to generate Ed25519 key: {}", e)))?;
-            (key, KeyType::Ed25519)
-        }
-        "rsa" => {
-            let bit_length = request.bit_length.unwrap_or(2048) as usize;
-            let key = SshPrivateKey::generate_rsa(bit_length)
-                .map_err(|e| Error::Internal(format!("Failed to generate RSA key: {}", e)))?;
-            (key, KeyType::Rsa)
-        }
-        _ => {
-            let response = ManageCreateResponse {
-                ok: false,
-                error: Some(format!(
-                    "Unsupported key type: {}. Supported types: ed25519, rsa",
-                    request.key_type
-                )),
-                fingerprint: None,
-                public_key: None,
-            };
-            return wrap_manage_create_response(response);
-        }
+    let Some(key_type) = KeyType::from_short_name(&request.key_type) else {
+        let supported: Vec<&str> = KeyType::ALL.iter().map(KeyType::as_str).collect();
+        let response = ManageCreateResponse {
+            ok: false,
+            error: Some(format!(
+                "Unsupported key type: {}. Supported types: {}",
+                request.key_type,
+                supported.join(", ")
+            )),
+            fingerprint: None,
+            public_key: None,
+        };
+        return wrap_manage_create_response(response);
     };
+    let bit_length = request.bit_length.unwrap_or(2048) as usize;
+    let private_key = SshPrivateKey::generate(key_type, Some(bit_length)).map_err(|e| {
+        Error::Internal(format!(
+            "Failed to generate {} key: {}",
+            key_type.display_name(),
+            e
+        ))
+    })?;
 
     let storage_dir = match storage_dir {
         Some(dir) => dir,
@@ -524,23 +506,17 @@ pub async fn handle_manage_create(
     })?;
     let secret_openssh_b64 = BASE64.encode(&wire_key_data);
 
-    let public_key_openssh = format!(
-        "{} {}",
-        if private_key.is_ed25519() {
-            "ssh-ed25519"
-        } else {
-            "ssh-rsa"
-        },
-        BASE64.encode(&public_key_bytes)
-    );
+    let public_key_openssh = private_key.public_key_openssh().map_err(|e| {
+        Error::Internal(format!("Failed to format public key: {}", e))
+    })?;
     let public_key_b64 = BASE64.encode(public_key_openssh.as_bytes());
 
     let description = request.description.unwrap_or_else(|| match key_type {
-        KeyType::Ed25519 => "Generated Ed25519 key".to_string(),
         KeyType::Rsa => {
             let bits = private_key.rsa_bits().unwrap_or(2048);
             format!("Generated RSA {} key", bits)
         }
+        other => format!("Generated {} key", other.display_name()),
     });
 
     if let Err(e) = rssh_core::keyfile::validate_description(&description) {
@@ -589,10 +565,7 @@ pub async fn handle_manage_create(
             Ok(key_payload) => {
                 match BASE64.decode(&key_payload.secret_openssh_b64) {
                     Ok(wire_key_data) => {
-                        let key_type_str = match key_payload.key_type {
-                            rssh_core::keyfile::KeyType::Ed25519 => "ed25519".to_string(),
-                            rssh_core::keyfile::KeyType::Rsa => "rsa".to_string(),
-                        };
+                        let key_type_str = key_payload.key_type.as_str().to_string();
 
                         if let Err(e) = ram_store.load_key_with_defaults(
                             &fingerprint_hex,

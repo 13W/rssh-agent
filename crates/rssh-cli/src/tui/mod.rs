@@ -526,10 +526,8 @@ fn handle_modal_event(
                     }
                 }
                 Some(ActiveModal::CreateKey(state)) => {
-                    let key_type = match state.key_type_selector.value() {
-                        KeyTypeOption::Ed25519 => "ed25519".to_string(),
-                        KeyTypeOption::Rsa => "rsa".to_string(),
-                    };
+                    let selected_type = *state.key_type_selector.value();
+                    let key_type = selected_type.as_str().to_string();
                     let bit_length = if *state.key_type_selector.value() == KeyTypeOption::Rsa {
                         state.bit_length.value.parse::<u32>().ok()
                     } else {
@@ -543,7 +541,7 @@ fn handle_modal_event(
 
                     match create_key_with_constraints(socket_path, &key_type, bit_length, description, false, false, None) {
                         Ok(()) => {
-                            let label = if key_type == "ed25519" { "Ed25519" } else { "RSA" };
+                            let label = selected_type.display_name();
                             let bit_info = bit_length.map(|b| format!(" ({})", b)).unwrap_or_default();
                             app.set_status(format!("{}{} key created successfully", label, bit_info));
                             let _ = load_keys(app, socket_path);
