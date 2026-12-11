@@ -130,13 +130,7 @@ impl KeyFile {
         validate_description(&description)?;
 
         // Determine key type
-        let key_type = if ssh_key.is_ed25519() {
-            KeyType::Ed25519
-        } else if ssh_key.is_rsa() {
-            KeyType::Rsa
-        } else {
-            return Err(Error::Unsupported);
-        };
+        let key_type = ssh_key.key_type()?;
 
         let now = Utc::now();
         let password_protected = key_password.is_some();
@@ -511,6 +505,19 @@ impl KeyFile {
                     None,
                 )?)
             }
+            KeyType::EcdsaP256
+            | KeyType::EcdsaP384
+            | KeyType::EcdsaP521
+            | KeyType::MlDsa44Ed25519 => {
+                if key_type_str != key_type.ssh_name() {
+                    return Err(Error::Config(format!(
+                        "Key type mismatch: expected {}, found {}",
+                        key_type.ssh_name(),
+                        key_type_str
+                    )));
+                }
+                crate::openssh::SshPrivateKey::from_wire_format(wire_data)
+            }
         }
     }
 
@@ -728,10 +735,7 @@ pub(crate) fn parse_wire_key_fingerprint(key_data: &[u8]) -> Result<String> {
             hasher.update(&pub_key_blob);
             Ok(hex::encode(hasher.finalize()))
         }
-        _ => Err(Error::Config(format!(
-            "Unsupported key type: {}",
-            key_type_str
-        ))),
+        _ => crate::wire::parse_wire_key(key_data).map(|parsed| parsed.fingerprint),
     }
 }
 
@@ -1151,7 +1155,7 @@ mod tests {
 
         // Verify the loaded key has the same algorithm as the original
         let loaded_ssh_key = loaded_key.unwrap();
-        assert_eq!(loaded_ssh_key.algorithm(), ssh_key.algorithm());
+        assert_eq!(loaded_ssh_key.key_type().unwrap(), ssh_key.key_type().unwrap());
     }
 
     #[test]

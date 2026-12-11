@@ -69,8 +69,59 @@ pub fn parse_wire_key(key_data: &[u8]) -> Result<ParsedKey> {
                 public_key_blob: pub_key_blob,
             })
         }
+        "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521" => {
+            // ECDSA: curve name, public point Q, private scalar d
+            let curve = read_string(key_data, &mut offset)
+                .ok_or_else(|| Error::Config("Failed to read ECDSA curve".to_string()))?;
+            let q = read_string(key_data, &mut offset)
+                .ok_or_else(|| Error::Config("Failed to read ECDSA public key".to_string()))?;
+            let expected_curve = &key_type_str["ecdsa-sha2-".len()..];
+            if curve != expected_curve.as_bytes() {
+                return Err(Error::Config(format!(
+                    "ECDSA curve mismatch: {} key with curve {}",
+                    key_type_str,
+                    String::from_utf8_lossy(&curve)
+                )));
+            }
+
+            let mut pub_key_blob = Vec::new();
+            write_string(&mut pub_key_blob, key_type_bytes.as_slice());
+            write_string(&mut pub_key_blob, &curve);
+            write_string(&mut pub_key_blob, &q);
+            Ok(parsed_key(pub_key_blob, key_type_str))
+        }
+        crate::mldsa::ALGORITHM => {
+            // ML-DSA-44 + Ed25519 composite: public key (1344 bytes), seeds (64 bytes)
+            let pub_key = read_string(key_data, &mut offset)
+                .ok_or_else(|| Error::Config("Failed to read public key".to_string()))?;
+            if pub_key.len() != crate::mldsa::PUBLIC_KEY_LEN {
+                return Err(Error::Config(format!(
+                    "Invalid {} public key length: {}",
+                    key_type_str,
+                    pub_key.len()
+                )));
+            }
+            Ok(parsed_key(crate::mldsa::public_key_blob(&pub_key), key_type_str))
+        }
         _ => Err(Error::Config(format!("Unsupported key type: {}", key_type_str))),
     }
+}
+
+fn parsed_key(public_key_blob: Vec<u8>, ssh_name: &str) -> ParsedKey {
+    let fingerprint = hex::encode(Sha256::digest(&public_key_blob));
+    let key_type = rssh_types::KeyType::from_ssh_name(ssh_name)
+        .map(|t| t.as_str().to_string())
+        .unwrap_or_else(|| ssh_name.to_string());
+    ParsedKey {
+        fingerprint,
+        key_type,
+        public_key_blob,
+    }
+}
+
+fn write_string(buf: &mut Vec<u8>, data: &[u8]) {
+    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    buf.extend_from_slice(data);
 }
 
 /// Extract just the public key blob from wire format key data

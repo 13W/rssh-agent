@@ -31,7 +31,10 @@ This document is **normative** for rssh-agent v0.1.0. It describes CLI, daemon b
 
 ### 2.2 Supported Key Types (v1)
 
-* **Ed25519**, **RSA** (2048–8192 bits).
+* **Ed25519**, **RSA** (2048–8192 bits), **ECDSA** (`ecdsa-sha2-nistp256/384/521`),
+  **ML-DSA-44 + Ed25519** hybrid post-quantum (`ssh-mldsa44-ed25519`, OpenSSH 10.6+,
+  draft-ietf-sshm-composite-sigs). Generation type names: `ed25519`, `rsa`, `ecdsa-p256`,
+  `ecdsa-p384`, `ecdsa-p521`, `mldsa44-ed25519`.
 
   * Reject RSA < 2048 → error `rsa_too_small`.
   * Accept RSA 2048 with a **warning**; recommend 3072+.
@@ -229,7 +232,7 @@ This document is **normative** for rssh-agent v0.1.0. It describes CLI, daemon b
 
 #### 6.2.2 `ADD_IDENTITY` / `ADD_ID_CONSTRAINED`
 
-* Support Ed25519 and RSA only.
+* Support Ed25519, RSA, ECDSA (P-256/384/521) and `ssh-mldsa44-ed25519`.
 * `ADD_ID_CONSTRAINED` supports only:
 
   * `confirm` (requires prompt before each sign),
@@ -240,6 +243,9 @@ This document is **normative** for rssh-agent v0.1.0. It describes CLI, daemon b
 #### 6.2.3 `SIGN_REQUEST`
 
 * Ed25519 → `ssh-ed25519`.
+* ECDSA → `ecdsa-sha2-nistp256/384/521` (hash fixed by the curve).
+* ML-DSA-44 + Ed25519 → `ssh-mldsa44-ed25519` (composite signature over
+  `Prefix || Label || 0 || SHA512(M)`, both components must verify).
 * RSA → accept only `rsa-sha2-256` and `rsa-sha2-512`:
 
   * **Default** if no flags or both flags: **`rsa-sha2-512`**.

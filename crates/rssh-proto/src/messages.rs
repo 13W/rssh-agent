@@ -168,6 +168,19 @@ fn parse_add_identity_common(
             key_components.extend_from_slice(&(q.len() as u32).to_be_bytes());
             key_components.extend_from_slice(&q);
         }
+        "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521"
+        | "ssh-mldsa44-ed25519" => {
+            // ECDSA: curve, Q, d (mpint)
+            // ML-DSA-44+Ed25519: public key (1344 bytes), seeds (64 bytes)
+            let field_count = if key_type_str == "ssh-mldsa44-ed25519" { 2 } else { 3 };
+            key_components.extend_from_slice(&(key_type.len() as u32).to_be_bytes());
+            key_components.extend_from_slice(&key_type);
+            for _ in 0..field_count {
+                let field = wire::read_string(data, offset)?;
+                key_components.extend_from_slice(&(field.len() as u32).to_be_bytes());
+                key_components.extend_from_slice(&field);
+            }
+        }
         _ => return None,
     };
 
@@ -336,5 +349,46 @@ mod tests {
 
         let failure = build_failure();
         assert_eq!(failure, vec![MessageType::Failure as u8]);
+    }
+
+    fn add_identity_msg(key_type: &str, fields: &[&[u8]]) -> Vec<u8> {
+        let mut msg = vec![SSH_AGENTC_ADD_IDENTITY];
+        for f in std::iter::once(key_type.as_bytes()).chain(fields.iter().copied()) {
+            msg.extend_from_slice(&(f.len() as u32).to_be_bytes());
+            msg.extend_from_slice(f);
+        }
+        msg.extend_from_slice(&7u32.to_be_bytes());
+        msg.extend_from_slice(b"comment");
+        msg
+    }
+
+    #[test]
+    fn test_add_identity_ecdsa() {
+        let q = [4u8; 65];
+        let d = [1u8; 32];
+        let msg = add_identity_msg("ecdsa-sha2-nistp256", &[b"nistp256", &q, &d]);
+        let id = parse_add_identity(&msg).unwrap();
+        assert_eq!(id.key_type, "ecdsa-sha2-nistp256");
+        assert_eq!(id.comment, "comment");
+        // Stored key data is the message body without the type byte and comment.
+        assert_eq!(id.private_key_data, msg[1..msg.len() - 11].to_vec());
+    }
+
+    #[test]
+    fn test_add_identity_mldsa44_ed25519() {
+        let pk = vec![7u8; 1344];
+        let sk = [9u8; 64];
+        let msg = add_identity_msg("ssh-mldsa44-ed25519", &[&pk, &sk]);
+        let id = parse_add_identity(&msg).unwrap();
+        assert_eq!(id.key_type, "ssh-mldsa44-ed25519");
+        assert_eq!(id.comment, "comment");
+        assert_eq!(id.private_key_data, msg[1..msg.len() - 11].to_vec());
+    }
+
+    #[test]
+    fn test_add_identity_truncated_new_types() {
+        let msg = add_identity_msg("ssh-mldsa44-ed25519", &[&[1u8; 1344]]);
+        assert!(parse_add_identity(&msg[..msg.len() - 11]).is_none());
+        assert!(parse_add_identity(&add_identity_msg("ssh-dss", &[b"x"])).is_none());
     }
 }
